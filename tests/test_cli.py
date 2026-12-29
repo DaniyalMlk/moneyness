@@ -2003,3 +2003,35 @@ def test_quanto_takes_a_contractual_conversion_rate(
 def test_quanto_refuses_an_impossible_market(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["quanto", *_quanto_argv()[1:-1], "1.5"]) == 1
     assert "correlation must lie in" in capsys.readouterr().err
+
+
+def test_american_greeks_are_the_lattices_own(capsys: pytest.CaptureFixture[str]) -> None:
+    from moneyness import Inputs, OptionType, lattice_greeks
+
+    assert main(_american_args("--put", "--steps", "200", "--greeks")) == 0
+    out = capsys.readouterr().out
+    values = {
+        line.rsplit("  ", 1)[0].strip(): line.rsplit("  ", 1)[1].strip()
+        for line in out.strip().splitlines()
+    }
+    read = lattice_greeks(
+        Inputs(100.0, 100.0, 1.0, 0.06, 0.25, carry=0.0), OptionType.PUT, steps=200
+    )
+    assert float(values["delta"]) == pytest.approx(read.delta, abs=1e-10)
+    assert float(values["gamma"]) == pytest.approx(read.gamma, abs=1e-10)
+    assert float(values["theta (per year)"]) == pytest.approx(read.theta, abs=1e-10)
+    assert float(values["american"]) == pytest.approx(read.value, abs=1e-10)
+
+
+def test_american_greeks_leave_the_table_alone_when_not_asked(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(_american_args("--put", "--steps", "200")) == 0
+    assert "delta" not in capsys.readouterr().out
+
+
+def test_american_greeks_refuse_too_few_layers(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(_american_args("--put", "--steps", "2", "--greeks")) == 1
+    captured = capsys.readouterr()
+    assert "at least 3 layers" in captured.err
+    assert captured.out == ""
