@@ -185,3 +185,23 @@ def test_the_raw_lattice_inverts_too(construction: Lattice) -> None:
         _quote(inputs, priced), OptionType.PUT, steps=300, lattice=construction, smooth=False
     )
     assert found.vol == pytest.approx(0.25, rel=0.0, abs=1e-9)
+
+
+def test_the_front_page_quotes_these_readings() -> None:
+    """The section's two figures, recomputed to the digits they are quoted to."""
+    from pathlib import Path
+
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    start = readme.index("### Implied volatility from an American price")
+    section = " ".join(readme[start : readme.index("\n## ", start)].split())
+
+    inputs = Inputs(100.0, 100.0, 1.0, 0.08, 0.20)
+    american = price_lattice(inputs, OptionType.PUT, steps=2000).value
+    european_reading = implied.implied_vol(_quote(inputs, american), OptionType.PUT)
+    assert f"layers, reads back as {european_reading * 100:.1f}%." in section
+
+    quote = Quote(100.0, 100.0, 0.5, 0.05, 7.7841760915)
+    found = lattice_implied_vol(quote, OptionType.CALL, steps=1000, dividends=ONE_DIVIDEND)
+    formula = implied.implied_vol(quote, OptionType.CALL)
+    assert f"The command prints {found.vol:.10f}" in section
+    assert f"the same quote, {formula:.4f}," in section
