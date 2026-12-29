@@ -1130,3 +1130,44 @@ by nobody, so none of them could see it.
       aimed at it: the budget restored to the public signature, a same-named
       class that is not the root's, a public alias absent from the root, and a
       private class inside a callback's parameter list
+
+## Phase 29 — Cash dividends on the lattice
+
+Narrows the first line of phase 27's list. A dividend could only be a
+continuous yield, which is the wrong model for a share paying a known amount
+on a known date, and most wrong for the American call, whose only reason to be
+exercised early is that payment.
+
+- [x] `CashDividend(time, amount)`, refusing a date at or before now, a
+      negative amount and anything not finite
+- [x] `price_lattice`, `richardson` and `boundary` take a schedule, on the
+      escrowed model: the lattice is built on the spot less the present value
+      of the dividends still to come, and each is added back, discounted to the
+      layer's date, wherever exercise is weighed
+- [x] `escrowed`, the inputs with the spot reduced to its risky part, refusing
+      dividends worth the whole spot
+- [x] A node exactly on an ex-date is ex, with `SAME_INSTANT` deciding what
+      exactly means, so layer dates that differ from the ex-date in the last
+      bit do not change the answer
+- [x] `american --cash-dividend TIME:AMOUNT`, repeatable, which leaves out the
+      yield-only approximations rather than apply them to the wrong model
+- [x] Hull's five-layer escrowed put reproduced, 4.4404 against the 4.44 he
+      prints
+- [x] Roll-Geske-Whaley written out in the tests from the formula, checked
+      against Haug's 4.3860, and the lattice shown to converge to it at first
+      order on all three constructions
+- [x] Every price without dividends confirmed bit-identical to the lattice
+      before the change, across constructions, exercise rights, smoothing,
+      extrapolation and the boundary
+- [x] The known-gaps line narrowed to "a cash dividend reaches the lattice and
+      nothing else" and its predicate rewritten to call the lattice
+
+### A rounding decision that moved a figure
+
+The first measurement against Roll-Geske-Whaley gave -1.9e-3 at 400 layers.
+The ex-date at 0.25 is layer 300 of 400, and `300 * (T / 400)` came out a hair
+below 0.25, so that node was read as cum and the call could take the dividend
+at the instant it was paid. At other counts the same node rounded the other
+way. Deciding it by a tolerance rather than by rounding moved the 400-layer
+error to -3.5e-3 and made the sequence cleanly first order. The earlier
+figures were first order too until 3,200 layers, where the error changed sign.

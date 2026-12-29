@@ -34,8 +34,10 @@ import pytest
 
 import moneyness
 from moneyness import (
+    CashDividend,
     Inputs,
     OptionType,
+    bjerksund_stensland_2002,
     heston,
     heston_mc,
     implied,
@@ -93,13 +95,14 @@ def functions_producing(target: type) -> list[str]:
 # --- one predicate per line of the list ----------------------------------- #
 
 
-def dividends_are_a_continuous_yield() -> None:
-    """No input anywhere takes a dated cash amount.
+def a_cash_dividend_reaches_the_lattice_only() -> None:
+    """The lattice takes a schedule; the inputs record and the solver do not.
 
-    The inputs record, the dividend constructor and both early-exercise pricers
-    have exactly these parameters, so a schedule under any name breaks one of
-    them; and handing the constructor a schedule where the yield goes fails in
-    the arithmetic rather than being read.
+    The inputs record, the dividend constructor, the finite-difference solver
+    and the closed-form approximation have exactly these parameters, so a
+    schedule under any name breaks one of them, and handing the constructor a
+    schedule where the yield goes fails in the arithmetic rather than being
+    read. The lattice half is called, so the line goes if it stops working.
     """
     assert fields(Inputs) == ("spot", "strike", "time", "rate", "vol", "carry")
     assert parameters(Inputs.with_dividend) == (
@@ -109,14 +112,6 @@ def dividends_are_a_continuous_yield() -> None:
         "rate",
         "vol",
         "dividend",
-    )
-    assert parameters(lattice.price_lattice) == (
-        "inputs",
-        "option",
-        "steps",
-        "lattice",
-        "exercise",
-        "smooth",
     )
     assert parameters(pde.price_pde) == (
         "spot",
@@ -132,11 +127,19 @@ def dividends_are_a_continuous_yield() -> None:
         "barrier_level",
         "barrier_style",
     )
+    assert parameters(bjerksund_stensland_2002) == ("inputs", "option")
     schedule: typing.Any = [(0.5, 2.0)]
     with pytest.raises(TypeError):
         Inputs.with_dividend(100.0, 100.0, 1.0, 0.05, 0.2, schedule)
     # The yield form the line says does exist works on the same numbers.
     Inputs.with_dividend(100.0, 100.0, 1.0, 0.05, 0.2, 0.02)
+    # And the lattice does take one: a dividend raises an American put's value.
+    inputs = Inputs(100.0, 100.0, 1.0, 0.05, 0.2)
+    plain = lattice.price_lattice(inputs, OptionType.PUT, steps=100).value
+    paid = lattice.price_lattice(
+        inputs, OptionType.PUT, steps=100, dividends=[CashDividend(0.5, 2.0)]
+    ).value
+    assert paid > plain
 
 
 def rates_and_carry_are_constants() -> None:
@@ -274,8 +277,8 @@ def lattices_and_simulations_return_no_greeks() -> None:
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     (
-        "Dividends are a continuous yield.",
-        dividends_are_a_continuous_yield,
+        "A cash dividend reaches the lattice and nothing else.",
+        a_cash_dividend_reaches_the_lattice_only,
     ),
     (
         "Rates and carry are constants.",

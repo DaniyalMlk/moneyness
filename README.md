@@ -84,7 +84,7 @@ pip install -e ".[dev]"      # the reference needs mpmath
 python examples/worked.py    # all seven, non-zero if a figure moves
 ```
 
-Behind them: 6196 tests on Python 3.10 through 3.14.
+Behind them: 6229 tests on Python 3.10 through 3.14.
 
 ## Installing
 
@@ -272,6 +272,49 @@ also prints the Bjerksund-Stensland closed-form approximation and its trigger
 price, which is a fast independent check on the lattice rather than a second
 opinion from the same machinery. `--boundary` tabulates the early-exercise
 boundary, and says so plainly when the exercise region is empty.
+
+### Cash dividends
+
+A share that pays a known amount on a known date is not an index paying a
+yield, and the difference is largest exactly where an American call is
+concerned: its only reason to be exercised early is the dividend, and a cash
+amount concentrates that reason at one instant just before the share goes ex.
+The lattice takes a schedule of them:
+
+```python
+from moneyness import CashDividend, Inputs, OptionType, price_lattice
+
+inputs = Inputs(80.0, 82.0, 1 / 3, 0.06, 0.30)
+price_lattice(inputs, OptionType.CALL, steps=1600, dividends=[CashDividend(0.25, 4.0)])
+```
+
+```bash
+moneyness american --spot 80 --strike 82 --time 0.3333333333 --rate 0.06 \
+                   --vol 0.3 --cash-dividend 0.25:4 --boundary
+```
+
+The model is the escrowed one: the lattice is built on the spot less the
+present value of the dividends still to come, and each is added back wherever
+exercise is weighed. The tree therefore still recombines. `escrowed` returns
+the reduced inputs, and the closed-form European on them is the European under
+the same model.
+
+Two references check it, and neither shares code with the lattice. Hull's
+five-layer escrowed tree for an American put prints 4.44, and the tree here
+gives 4.4404. The Roll-Geske-Whaley formula for a call with one cash dividend
+is exact under the same model. It is written out in the tests on this
+package's bivariate normal, and reproduces Haug's published 4.3860 before
+the lattice is held to it. The lattice's error against it is -1.38e-2, -3.5e-3
+and -8.7e-4 at 100, 400 and 1,600 layers: first order, falling by 3.97 and
+then 3.99 per fourfold refinement. The boundary shows where the value comes
+from. At 800 layers the call is exercised at one layer only, the one before
+the ex-date, at a share price of 84.37.
+
+A node that falls exactly on an ex-date is ex, so the last chance to collect
+the dividend is the layer before. Two dates within `SAME_INSTANT` of each other
+are the same date; without that, whether a node on the date was cum or ex
+would be decided by how `600 * (T / 800)` happened to round. Without
+dividends every price is what it was, to the bit.
 
 ## A second decision: what the tolerances mean
 
@@ -1415,10 +1458,11 @@ outlive the thing it describes. Deliberate refusals, like a quote below
 intrinsic having no implied volatility, are documented where they happen and
 are not listed here.
 
-- **Dividends are a continuous yield.** A cash amount paid on a date cannot be
-  written down anywhere: not in `Inputs`, not on a lattice, not in the
-  finite-difference solver. It matters most for an American call, whose only
-  reason to be exercised early is a dividend.
+- **A cash dividend reaches the lattice and nothing else.** `price_lattice`,
+  `richardson` and `boundary` take a schedule of `CashDividend`s. `Inputs`, the
+  Bjerksund-Stensland approximations and the finite-difference solver take a
+  continuous yield only, so an American call priced by any of them cannot be
+  given a dividend date to be exercised ahead of.
 - **Rates and carry are constants.** Every pricer takes one rate and one carry
   for the life of the option. The finite-difference solver already takes a
   volatility that varies with spot and time, and a rate in that form is
@@ -1553,7 +1597,8 @@ records: none of them checked that the carry was finite.
 Phase 27 lists what the package does not do, with a check behind each line
 that fails when the gap closes. Phase 28 takes a private type out of a public
 signature and adds the check that would have caught it: every type a root
-signature is written in can be named from the root.
+signature is written in can be named from the root. Phase 29 puts cash
+dividends on the lattice.
 
-All twenty-eight phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
+All twenty-nine phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
 the package index.
