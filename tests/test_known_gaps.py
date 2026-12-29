@@ -252,19 +252,13 @@ def implied_volatility_inverts_the_european_only() -> None:
     assert implied_volatility_of_an_american_price() > 0.22
 
 
-def lattices_and_simulations_return_no_greeks() -> None:
-    """A lattice or a simulation hands back a price and nothing to hedge with.
+def simulations_return_no_greeks() -> None:
+    """A simulation hands back a price and nothing to hedge with.
 
-    The finite-difference solver is the exception and is asserted as one, so
-    the line on the page can say precisely which routes lack them.
+    The lattice and the finite-difference solver are the exceptions and are
+    asserted as such, so the line on the page can say precisely which route
+    lacks them.
     """
-    assert fields(lattice.LatticePrice) == (
-        "value",
-        "steps",
-        "lattice",
-        "exercise",
-        "early_exercise_premium",
-    )
     assert fields(monte_carlo.Estimate) == (
         "value",
         "standard_error",
@@ -272,6 +266,7 @@ def lattices_and_simulations_return_no_greeks() -> None:
         "paths",
         "control",
     )
+    assert {"delta", "gamma", "theta"} <= set(fields(lattice.LatticeGreeks))
     assert {"delta", "gamma"} <= set(fields(pde.MeshPrice))
 
 
@@ -297,8 +292,8 @@ GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
         implied_volatility_inverts_the_european_only,
     ),
     (
-        "A lattice or a simulation returns no Greeks.",
-        lattices_and_simulations_return_no_greeks,
+        "A simulation returns no Greeks.",
+        simulations_return_no_greeks,
     ),
 )
 

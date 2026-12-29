@@ -1171,3 +1171,39 @@ at the instant it was paid. At other counts the same node rounded the other
 way. Deciding it by a tolerance rather than by rounding moved the 400-layer
 error to -3.5e-3 and made the sequence cleanly first order. The earlier
 figures were first order too until 3,200 layers, where the error changed sign.
+
+## Phase 30 — Greeks from the lattice
+
+Narrows the last line of phase 27's list. A lattice returned a price and
+nothing to hedge with, and the obvious remedy, bumping the spot and pricing
+again, is the wrong one on a lattice: the price is not smooth in the spot.
+
+- [x] `lattice_greeks` with the arguments of `price_lattice`, returning the
+      price with delta, gamma and theta, read off the nodes nearest the root of
+      the same backward induction
+- [x] The induction shared between the two, with the price unchanged to the
+      bit across 576 combinations of construction, exercise right, smoothing,
+      dividends and layer count before the change was made
+- [x] Theta as the decay at an unchanged share price: the middle node of the
+      reference layer carried back to the starting price along the delta and
+      gamma just read, which corrects both Jarrow-Rudd's drifting grid and the
+      escrowed share's growing present value
+- [x] Europeans held to the closed form at first order on all three
+      constructions, and Americans to a repriced lattice where repricing is
+      reliable
+- [x] A one-dividend call shown to give a bumped gamma that depends on the
+      bump, and a lattice reading that does not
+- [x] `GREEK_MIN_STEPS`, and refusals for an option at expiry or with no
+      volatility
+- [x] `american --greeks`
+- [x] The known-gaps line narrowed to "a simulation returns no Greeks"
+
+### Why theta needed a correction with a dividend
+
+Holding the risky part fixed while time passes is not holding the share
+fixed: the present value of the dividend still to come grows towards its
+amount. Read without the correction, theta on a half-year European call with
+4.00 paid at the quarter was 0.10 a year away from the closed form at 1,600
+layers, and the error did not shrink with more layers. With it the error is
+2.1e-3 and first order.
+

@@ -316,6 +316,48 @@ are the same date; without that, whether a node on the date was cum or ex
 would be decided by how `600 * (T / 800)` happened to round. Without
 dividends every price is what it was, to the bit.
 
+### Greeks from the lattice
+
+`lattice_greeks` takes the same arguments as `price_lattice` and returns the
+price with delta, gamma and theta beside it. They are read off the nodes nearest
+the root of the one induction that produces the price, not by bumping the spot
+and pricing again, so they cost nothing extra and the value is the pricer's to
+the bit.
+
+```python
+from moneyness import CashDividend, Inputs, OptionType, lattice_greeks
+
+inputs = Inputs(100.0, 100.0, 0.5, 0.05, 0.30)
+lattice_greeks(inputs, OptionType.CALL, steps=1000, dividends=[CashDividend(0.25, 4.0)])
+```
+
+```bash
+moneyness american --spot 100 --strike 100 --time 0.5 --rate 0.05 \
+                   --vol 0.3 --cash-dividend 0.25:4 --greeks
+```
+
+The reason not to bump is that a lattice price is not a smooth function of
+the spot. Smoothing removes the kink at the strike, but a cash dividend adds a
+second one at the ex-date that smoothing does not reach, and a bumped gamma
+then depends on where the bump puts it against the nodes. On the call above,
+1,000 layers give a bumped gamma of 0.0153, 0.0272 or 0.0222 for bumps of
+0.1, 0.5 and 2.0. Read off the tree it is 0.02190, and it moves by less than
+2e-5 out to 8,000 layers.
+
+Theta is the decay at an unchanged share price, as the closed form defines it.
+With a dividend that is not the decay of the risky part the lattice is built
+on, because the present value still owed grows as the date approaches; the
+difference is `delta r D e^{-r(t_D - t)}`, worth 0.10 a year on the European
+version of that call, and
+the tests hold theta to the closed form with it and away from the closed form
+without it.
+
+Against the closed form on a European call at `S=100, K=95, T=0.5, r=0.04,
+v=0.22` the errors are first order: delta -3.3e-5 and -8.2e-6, gamma 2.5e-5
+and 6.3e-6, theta -6.1e-3 and -1.5e-3, at 400 and 1,600 layers. The figures
+are read about one layer after now, which is what spares them a bump, and
+that offset is part of the first-order error.
+
 ## A second decision: what the tolerances mean
 
 Several tests assert against a *conditioning bound* rather than a fixed
@@ -1478,9 +1520,10 @@ are not listed here.
   one-year at-the-money American put with an 8% rate, priced at 20%
   volatility on 2,000 steps, reads back as 22.4%: the early-exercise premium
   taken for volatility.
-- **A lattice or a simulation returns no Greeks.** Each returns a price and,
-  for a simulation, its standard error; hedge ratios off them mean differencing
-  by hand. The finite-difference solver does return delta and gamma.
+- **A simulation returns no Greeks.** It returns a price and its standard
+  error; hedge ratios off it mean differencing by hand, with the noise of two
+  estimates in the difference. The lattice and the finite-difference solver
+  both return them.
 
 ## Running the tests
 
@@ -1598,7 +1641,7 @@ Phase 27 lists what the package does not do, with a check behind each line
 that fails when the gap closes. Phase 28 takes a private type out of a public
 signature and adds the check that would have caught it: every type a root
 signature is written in can be named from the root. Phase 29 puts cash
-dividends on the lattice.
+dividends on the lattice, and phase 30 reads delta, gamma and theta off it.
 
-All twenty-nine phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
+All thirty phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
 the package index.
