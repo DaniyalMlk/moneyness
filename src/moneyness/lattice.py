@@ -92,18 +92,22 @@ from dataclasses import dataclass, replace
 from enum import Enum
 
 from .bsm import Inputs, OptionType, intrinsic, price
+from .implied import Quote
 
 __all__ = [
     "GREEK_MIN_STEPS",
+    "IMPLIED_VOL_CEILING",
     "SAME_INSTANT",
     "CashDividend",
     "Exercise",
     "Lattice",
     "LatticeGreeks",
+    "LatticeImplied",
     "LatticePrice",
     "boundary",
     "escrowed",
     "lattice_greeks",
+    "lattice_implied_vol",
     "min_steps",
     "price_lattice",
     "richardson",
@@ -720,6 +724,185 @@ def lattice_greeks(
     carried = values[1] - delta * shift + 0.5 * gamma * shift * shift
     theta = (carried - unwound.value) / (reference * unwound.dt)
     return LatticeGreeks(unwound.value, delta, gamma, theta, steps, lattice, exercise)
+
+
+@dataclass(frozen=True, slots=True)
+class LatticeImplied:
+    """The volatility at which a lattice reproduces a quoted price.
+
+    Attributes:
+        vol: Annualised volatility.
+        residual: Lattice price at :attr:`vol` less the quoted price.
+        iterations: Lattice valuations the search took, the bracket's included.
+        steps: Number of layers each valuation used.
+        lattice: Which construction was inverted.
+        exercise: Which exercise right was inverted.
+    """
+
+    vol: float
+    residual: float
+    iterations: int
+    steps: int
+    lattice: Lattice
+    exercise: Exercise
+
+
+#: The highest annualised volatility the search tries. Far above any quote, and
+#: the reason a price above the lattice's value here is refused rather than
+#: chased: such a price is near the spot, where the volatility is not
+#: determined by it to any useful precision.
+IMPLIED_VOL_CEILING = 5.0
+
+_VOL_TOLERANCE = 1e-12
+#: A quote within this fraction of the larger of spot and strike above the
+#: value of exercising now is taken to be that value.
+_EXERCISE_SLACK = 1e-14
+_IMPLIED_ITERATIONS = 200
+
+
+def _lowest_vol(inputs: Inputs, lattice: Lattice, steps: int) -> float:
+    """The smallest volatility at which ``steps`` layers still form a distribution.
+
+    :func:`min_steps` read the other way: the layer count is fixed and the
+    volatility is free, and the drift outruns the spread below
+    ``|b| sqrt(T / steps)``. A small margin above that keeps the probability
+    clear of its limit, where it is a rounding away from being refused.
+    """
+    if lattice is Lattice.JARROW_RUDD or inputs.b == 0.0:
+        return 1e-4
+    return max(1e-4, 1.01 * abs(inputs.b) * math.sqrt(inputs.time / steps))
+
+
+def lattice_implied_vol(
+    quote: Quote,
+    option: OptionType,
+    *,
+    steps: int = 512,
+    lattice: Lattice = Lattice.CRR,
+    exercise: Exercise = Exercise.AMERICAN,
+    smooth: bool = True,
+    dividends: Sequence[CashDividend] = (),
+) -> LatticeImplied:
+    """The volatility at which :func:`price_lattice` reproduces ``quote.price``.
+
+    :func:`~moneyness.implied.implied_vol` inverts the European formula, so an
+    American price handed to it comes back with the early-exercise premium
+    read as volatility: a one-year at-the-money put at an 8% rate, priced at
+    20% on 2,000 layers, reads back as 22.4%. This inverts the lattice that
+    priced it instead, with the same exercise right and dividends, and reads
+    back 20%.
+
+    The search is the Illinois variant of regula falsi in volatility: a secant
+    step that always keeps the root bracketed, with the stale end's value
+    halved whenever the same end is kept twice so the bracket cannot stall on
+    one side. A lattice price is continuous in volatility but only piecewise
+    smooth, since the nodes move with it, so a method that needs a derivative
+    is the wrong tool; this one needs only the sign change, and converges
+    faster than bisection wherever the price is smooth, which is almost
+    everywhere. It stops when the bracket is narrower than 1e-12 in
+    volatility.
+
+    The bracket's lower end is the smallest volatility the lattice can carry
+    at ``steps`` layers, since a Cox-Ross-Rubinstein or trinomial layer stops
+    being a distribution once the drift outruns the spread, and its upper end
+    is :data:`IMPLIED_VOL_CEILING`. A quote outside the prices those two
+    produce is refused with both prices in the message rather than inverted.
+
+    Args:
+        quote: The option and its quoted price. ``quote.carry`` is the yield
+            side of the model; cash dividends go in ``dividends``.
+        option: Call or put.
+        steps: Number of layers in every valuation.
+        lattice: Which construction to invert.
+        exercise: American by default; European inverts the lattice's own
+            European, which differs from the closed form by its
+            discretisation error.
+        smooth: Broadie-Detemple smoothing, as in :func:`price_lattice`.
+        dividends: Cash dividends, as in :func:`price_lattice`.
+
+    Raises:
+        ValueError: if ``steps`` is not positive; if an American quote is no
+            more than exercising now collects, which a whole range of low
+            volatilities reproduces; or if the quote lies below the lattice's
+            price at the lowest volatility it can carry or above its price at
+            the ceiling.
+    """
+    if steps < 1:
+        raise ValueError(f"steps must be positive, got {steps}")
+    base = quote.with_vol(0.2)
+    if exercise is Exercise.AMERICAN:
+        now = max(option.sign * (quote.spot - quote.strike), 0.0)
+        slack = _EXERCISE_SLACK * max(quote.spot, quote.strike)
+        if quote.price < now - slack:
+            raise ValueError(
+                f"price {quote.price!r} is below {now!r}, what exercising now collects, and "
+                "an American option is never worth less than that"
+            )
+        if quote.price <= now + slack:
+            raise ValueError(
+                f"price {quote.price!r} is what exercising now collects, {now!r}, and every "
+                "volatility low enough to leave exercise optimal reproduces it, so it implies "
+                "none"
+            )
+
+    def value(vol: float) -> float:
+        inputs = replace(base, vol=vol)
+        priced = price_lattice(
+            inputs,
+            option,
+            steps=steps,
+            lattice=lattice,
+            exercise=exercise,
+            smooth=smooth,
+            dividends=dividends,
+        )
+        return priced.value - quote.price
+
+    low = _lowest_vol(escrowed(base, dividends), lattice, steps)
+    high = IMPLIED_VOL_CEILING
+    f_low, f_high = value(low), value(high)
+    iterations = 2
+    if f_low > 0.0:
+        raise ValueError(
+            f"price {quote.price!r} is below {f_low + quote.price:.10g}, the lattice's price "
+            f"at {low:.6g}, the lowest volatility {steps} layers of {lattice.value} can carry"
+        )
+    if f_high < 0.0:
+        raise ValueError(
+            f"price {quote.price!r} is above {f_high + quote.price:.10g}, the lattice's price "
+            f"at a volatility of {high:g}, and is not inverted"
+        )
+    if f_low == 0.0:
+        return LatticeImplied(low, 0.0, iterations, steps, lattice, exercise)
+
+    kept = 0
+    while high - low > _VOL_TOLERANCE and iterations < _IMPLIED_ITERATIONS:
+        trial = (low * f_high - high * f_low) / (f_high - f_low)
+        if not low < trial < high:
+            trial = 0.5 * (low + high)
+        f_trial = value(trial)
+        iterations += 1
+        if f_trial == 0.0:
+            low = high = trial
+            break
+        if f_trial < 0.0:
+            low, f_low = trial, f_trial
+            if kept == 1:
+                f_high *= 0.5
+            kept = 1
+        else:
+            high, f_high = trial, f_trial
+            if kept == -1:
+                f_low *= 0.5
+            kept = -1
+
+    if high - low > _VOL_TOLERANCE:
+        raise ValueError(
+            f"the search did not narrow to {_VOL_TOLERANCE:g} in {_IMPLIED_ITERATIONS} "
+            f"valuations; it stopped at [{low!r}, {high!r}]"
+        )
+    vol = 0.5 * (low + high)
+    return LatticeImplied(vol, value(vol), iterations, steps, lattice, exercise)
 
 
 def boundary(
