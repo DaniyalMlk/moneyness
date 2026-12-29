@@ -28,6 +28,7 @@ import pytest
 import moneyness
 from moneyness import (
     AssetPair,
+    CashDividend,
     Compound,
     Contract,
     CrossCurrency,
@@ -65,6 +66,7 @@ VALID: dict[type, dict[str, typing.Any]] = {
             "forward": 100.0, "time": 1.0, "discount": 0.95},
     Mesh: {"reference_vol": 0.2},
     Settings: {},
+    CashDividend: {"time": 0.5, "amount": 1.0},
 }
 
 NON_FINITE = (math.nan, math.inf, -math.inf)

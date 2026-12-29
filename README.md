@@ -1415,10 +1415,11 @@ outlive the thing it describes. Deliberate refusals, like a quote below
 intrinsic having no implied volatility, are documented where they happen and
 are not listed here.
 
-- **Dividends are a continuous yield.** A cash amount paid on a date cannot be
-  written down anywhere: not in `Inputs`, not on a lattice, not in the
-  finite-difference solver. It matters most for an American call, whose only
-  reason to be exercised early is a dividend.
+- **A cash dividend reaches the lattice and nothing else.** `price_lattice`,
+  `richardson` and `boundary` take a schedule of `CashDividend`s. `Inputs`, the
+  Bjerksund-Stensland approximations and the finite-difference solver take a
+  continuous yield only, so an American call priced by any of them cannot be
+  given a dividend date to be exercised ahead of.
 - **Rates and carry are constants.** Every pricer takes one rate and one carry
   for the life of the option. The finite-difference solver already takes a
   volatility that varies with spot and time, and a rate in that form is

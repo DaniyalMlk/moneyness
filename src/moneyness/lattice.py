@@ -56,21 +56,51 @@ sampling it. The error that remains is smooth, and :func:`richardson` then does
 what it is supposed to do. The two are separable and both are exposed, but the
 default is smoothing on, because a lattice without it is worse in every measured
 case and cheaper in none.
+
+Cash dividends
+--------------
+
+A continuous yield is the right model for an index and the wrong one for a
+share that pays a known amount on a known date. The difference is not a
+rounding matter for an American call, whose only reason to be exercised early
+is the dividend: under a yield the incentive is spread evenly over the life,
+and under a cash amount it is concentrated at one instant just before the
+share goes ex.
+
+:class:`CashDividend` records one payment, and the pricers take a schedule of
+them. The model is the escrowed one: the share is the present value of the
+dividends still to come plus a risky part, and the risky part is what is
+lognormal and what the lattice is built on. The lattice therefore still
+recombines, because the dividends are added back to each node rather than
+subtracted from it, and an option that expires before a dividend is unaffected
+by it. A share subtracted by a fixed amount at a node grows a tree whose
+branches no longer meet, which is the reason for the escrow.
+
+The escrow reads the volatility as that of the risky part, not of the share.
+The share's own volatility is lower by the ratio of the risky part to the
+share, so the two readings are close when the dividends are small next to the
+price and drift apart as they grow. :func:`escrowed` returns the inputs with
+the spot reduced to the risky part, :func:`~moneyness.bsm.price` of those is
+the European price under the same model, and the lattice converges to it.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from .bsm import Inputs, OptionType, intrinsic, price
 
 __all__ = [
+    "SAME_INSTANT",
+    "CashDividend",
     "Exercise",
     "Lattice",
     "LatticePrice",
     "boundary",
+    "escrowed",
     "min_steps",
     "price_lattice",
     "richardson",
@@ -103,6 +133,82 @@ class Exercise(str, Enum):
 
     AMERICAN = "american"
     """At any layer of the lattice, expiry included."""
+
+
+@dataclass(frozen=True, slots=True)
+class CashDividend:
+    """A known amount paid on a known date.
+
+    Attributes:
+        time: Year fraction from now to the ex-dividend date. Positive: a
+            dividend at or before now is already out of the spot.
+        amount: Cash paid per share. Non-negative.
+
+    At a lattice node that falls exactly on ``time`` the share is taken to be
+    ex, so the holder of a call who wants the dividend must exercise at the
+    node before it. A layer that straddles the date is read the same way.
+    """
+
+    time: float
+    amount: float
+
+    def __post_init__(self) -> None:
+        if not (math.isfinite(self.time) and math.isfinite(self.amount)):
+            raise ValueError(
+                f"a cash dividend has a finite time and amount, got "
+                f"time={self.time!r}, amount={self.amount!r}"
+            )
+        if self.time <= 0.0:
+            raise ValueError(
+                f"a cash dividend is paid after now, got time={self.time!r}; one at or "
+                "before now is already out of the spot"
+            )
+        if self.amount < 0.0:
+            raise ValueError(f"a cash dividend is non-negative, got amount={self.amount!r}")
+
+
+#: Two dates closer than this, in years, are the same instant. A layer's date is
+#: ``k * dt``, and ``600 * (T / 800)`` need not equal ``0.75 * T`` to the bit,
+#: so without it whether a node that falls on an ex-date is cum or ex would be
+#: decided by rounding. It is about 30 microseconds.
+SAME_INSTANT = 1e-12
+
+
+def _still_to_come(dividends: Sequence[CashDividend], rate: float, now: float, end: float) -> float:
+    """Present value at ``now`` of the dividends paid in ``(now, end]``.
+
+    A dividend on ``now`` itself has been paid, and one on ``end`` has not.
+    """
+    return math.fsum(
+        dividend.amount * math.exp(-rate * (dividend.time - now))
+        for dividend in dividends
+        if dividend.time - now > SAME_INSTANT and dividend.time - end <= SAME_INSTANT
+    )
+
+
+def escrowed(inputs: Inputs, dividends: Sequence[CashDividend]) -> Inputs:
+    """The inputs with the spot reduced to its risky part.
+
+    ``spot`` less the present value of every dividend paid before expiry. The
+    closed-form European price of these inputs is the European price of the
+    option on the dividend-paying share, under the escrowed model the lattice
+    uses. Dividends after expiry do not enter: the option is gone before they
+    are paid.
+
+    Raises:
+        ValueError: if the dividends are worth the whole spot or more, which
+            leaves no risky part to carry the volatility.
+    """
+    owed = _still_to_come(dividends, inputs.rate, 0.0, inputs.time)
+    if owed == 0.0:
+        return inputs
+    risky = inputs.spot - owed
+    if risky <= 0.0:
+        raise ValueError(
+            f"the dividends before expiry are worth {owed:.6g} today against a spot of "
+            f"{inputs.spot:.6g}; nothing is left to carry the volatility"
+        )
+    return replace(inputs, spot=risky)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,6 +374,7 @@ def price_lattice(
     lattice: Lattice = Lattice.CRR,
     exercise: Exercise = Exercise.AMERICAN,
     smooth: bool = True,
+    dividends: Sequence[CashDividend] = (),
 ) -> LatticePrice:
     """Price on a lattice, with or without the right to exercise early.
 
@@ -290,6 +397,10 @@ def price_lattice(
             per node of a single layer, and it is what makes the remaining error
             smooth enough for :func:`richardson` to help rather than hurt. Turn
             it off to see the raw lattice.
+        dividends: Cash dividends, in any order. The lattice is built on the
+            spot less their present value, and each is added back, discounted
+            to the node's date, wherever exercise is weighed. Empty by default,
+            which prices exactly as before.
 
     Raises:
         ValueError: if ``steps`` is not positive, or if the resulting layer has a
@@ -298,10 +409,19 @@ def price_lattice(
     if steps < 1:
         raise ValueError(f"steps must be positive, got {steps}")
 
+    full = inputs
+    inputs = escrowed(full, dividends)
+    dt = inputs.time / steps
+    # What exercise at layer ``k`` collects over the risky node: the dividends
+    # still to come, valued at that layer's date.
+    owed = [
+        _still_to_come(dividends, inputs.rate, k * dt, inputs.time) for k in range(steps + 1)
+    ]
+
     if inputs.is_degenerate:
         value = intrinsic(inputs, option)
         if exercise is Exercise.AMERICAN:
-            value = max(value, option.sign * (inputs.spot - inputs.strike), 0.0)
+            value = max(value, option.sign * (full.spot - inputs.strike), 0.0)
         return LatticePrice(value, steps, lattice, exercise, 0.0)
 
     layer = _layer(inputs, lattice, steps)
@@ -309,15 +429,19 @@ def price_lattice(
     sign = option.sign
     strike = inputs.strike
     american = exercise is Exercise.AMERICAN
-    dt = inputs.time / steps
 
     if smooth:
-        # Start one layer early, with that layer valued in closed form.
+        # Start one layer early, with that layer valued in closed form. On the
+        # risky part the closed form is the European on the share, dividends
+        # or none, because what is still owed is not part of what is lognormal.
         start = steps - 1
         prices = _terminal_prices(inputs, layer, start, branches)
         european = _smoothed_layer(inputs, option, prices, dt)
         if american:
-            values = [max(v, sign * (s - strike)) for v, s in zip(european, prices, strict=True)]
+            due = owed[start]
+            values = [
+                max(v, sign * (s + due - strike)) for v, s in zip(european, prices, strict=True)
+            ]
         else:
             values = list(european)
     else:
@@ -333,6 +457,7 @@ def price_lattice(
     for step in range(start - 1, -1, -1):
         width = (step if branches == 2 else 2 * step) + 1
         node = inputs.spot * layer.down**step
+        due = owed[step]
         for i in range(width):
             if branches == 2:
                 held = df * (pu * values[i + 1] + pd * values[i])
@@ -344,7 +469,7 @@ def price_lattice(
                 )
             european[i] = held_eu
             if american:
-                exercise_now = sign * (node - strike)
+                exercise_now = sign * (node + due - strike)
                 values[i] = held if held > exercise_now else exercise_now
             else:
                 values[i] = held
@@ -364,6 +489,7 @@ def richardson(
     lattice: Lattice = Lattice.CRR,
     exercise: Exercise = Exercise.AMERICAN,
     smooth: bool = True,
+    dividends: Sequence[CashDividend] = (),
 ) -> float:
     """Two-point Richardson extrapolation in the layer count.
 
@@ -387,12 +513,28 @@ def richardson(
         steps: The *coarse* layer count. The fine lattice uses twice as many.
         smooth: Passed through to :func:`price_lattice`. Leave it on unless the
             point is to observe the failure described above.
+        dividends: Passed through to :func:`price_lattice`. The error with a
+            dividend is less smooth in the layer count than without one, so
+            extrapolation buys less: on Haug's one-dividend call it leaves
+            1.1e-3 from 400 and 800 layers, where 800 alone leaves 2.3e-3.
     """
     coarse = price_lattice(
-        inputs, option, steps=steps, lattice=lattice, exercise=exercise, smooth=smooth
+        inputs,
+        option,
+        steps=steps,
+        lattice=lattice,
+        exercise=exercise,
+        smooth=smooth,
+        dividends=dividends,
     ).value
     fine = price_lattice(
-        inputs, option, steps=2 * steps, lattice=lattice, exercise=exercise, smooth=smooth
+        inputs,
+        option,
+        steps=2 * steps,
+        lattice=lattice,
+        exercise=exercise,
+        smooth=smooth,
+        dividends=dividends,
     ).value
     return 2.0 * fine - coarse
 
@@ -404,6 +546,7 @@ def boundary(
     steps: int = 512,
     lattice: Lattice = Lattice.CRR,
     smooth: bool = True,
+    dividends: Sequence[CashDividend] = (),
 ) -> list[tuple[float, float]]:
     """The early-exercise boundary, read off the lattice as it unwinds.
 
@@ -435,9 +578,15 @@ def boundary(
         layer at which any node exercises. Layers where exercise is nowhere
         optimal are omitted, so an American call under ``b >= r`` — which is
         never exercised early — returns only the expiry point.
+
+        With ``dividends`` the critical price is the *share's*, the risky node
+        plus what is still owed at that layer, so it can be compared with a
+        quoted price. A call with a dividend shows the region opening in the
+        layers just before the ex-date and nowhere else.
     """
     if steps < 1:
         raise ValueError(f"steps must be positive, got {steps}")
+    inputs = escrowed(inputs, dividends)
     if inputs.is_degenerate:
         return []
 
@@ -446,6 +595,9 @@ def boundary(
     sign = option.sign
     strike = inputs.strike
     dt = inputs.time / steps
+    owed = [
+        _still_to_come(dividends, inputs.rate, k * dt, inputs.time) for k in range(steps + 1)
+    ]
 
     found: list[tuple[float, float]] = []
     if smooth:
@@ -454,12 +606,13 @@ def boundary(
         held_layer = _smoothed_layer(inputs, option, prices, dt)
         values = []
         first: float | None = None
+        due = owed[start]
         for value, node in zip(held_layer, prices, strict=True):
-            exercise_now = sign * (node - strike)
+            exercise_now = sign * (node + due - strike)
             if exercise_now > value:
                 values.append(exercise_now)
                 if first is None or option is OptionType.PUT:
-                    first = node
+                    first = node + due
             else:
                 values.append(value)
         if first is not None:
@@ -477,19 +630,20 @@ def boundary(
         width = (step if branches == 2 else 2 * step) + 1
         node = inputs.spot * layer.down**step
         critical: float | None = None
+        due = owed[step]
         for i in range(width):
             if branches == 2:
                 held = df * (pu * values[i + 1] + pd * values[i])
             else:
                 held = df * (pu * values[i + 2] + pm * values[i + 1] + pd * values[i])
-            exercise_now = sign * (node - strike)
+            exercise_now = sign * (node + due - strike)
             if exercise_now > held:
                 values[i] = exercise_now
                 # A put exercises below the boundary, so the last node to satisfy
                 # this on an ascending sweep is the boundary; a call exercises
                 # above it, so the first one is.
                 if critical is None or option is OptionType.PUT:
-                    critical = node
+                    critical = node + due
             else:
                 values[i] = held
             node *= ratio
