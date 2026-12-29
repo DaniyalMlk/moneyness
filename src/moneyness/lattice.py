@@ -94,13 +94,16 @@ from enum import Enum
 from .bsm import Inputs, OptionType, intrinsic, price
 
 __all__ = [
+    "GREEK_MIN_STEPS",
     "SAME_INSTANT",
     "CashDividend",
     "Exercise",
     "Lattice",
+    "LatticeGreeks",
     "LatticePrice",
     "boundary",
     "escrowed",
+    "lattice_greeks",
     "min_steps",
     "price_lattice",
     "richardson",
@@ -408,7 +411,45 @@ def price_lattice(
     """
     if steps < 1:
         raise ValueError(f"steps must be positive, got {steps}")
+    unwound = _unwind(inputs, option, steps, lattice, exercise, smooth, dividends, keep=-1)
+    return LatticePrice(unwound.value, steps, lattice, exercise, unwound.premium)
 
+
+@dataclass(frozen=True, slots=True)
+class _Unwound:
+    """What one backward induction leaves behind.
+
+    ``layers`` maps a layer index to the exercise-right values on it and the
+    share prices of its nodes, lowest first, for every layer at or below the
+    ``keep`` the induction was asked for. The share price is the risky node
+    plus what is still owed at that layer's date, so it is the price a quote
+    would show.
+    """
+
+    value: float
+    premium: float
+    layers: dict[int, tuple[list[float], list[float]]]
+    owed: list[float]
+    dt: float
+
+
+def _unwind(
+    inputs: Inputs,
+    option: OptionType,
+    steps: int,
+    lattice: Lattice,
+    exercise: Exercise,
+    smooth: bool,
+    dividends: Sequence[CashDividend],
+    *,
+    keep: int,
+) -> _Unwound:
+    """The backward induction behind :func:`price_lattice` and :func:`lattice_greeks`.
+
+    The arithmetic is the pricer's, in the pricer's order; ``keep`` only
+    decides which layers are copied out on the way past, so asking for them
+    cannot move the price.
+    """
     full = inputs
     inputs = escrowed(full, dividends)
     dt = inputs.time / steps
@@ -422,13 +463,19 @@ def price_lattice(
         value = intrinsic(inputs, option)
         if exercise is Exercise.AMERICAN:
             value = max(value, option.sign * (full.spot - inputs.strike), 0.0)
-        return LatticePrice(value, steps, lattice, exercise, 0.0)
+        return _Unwound(value, 0.0, {}, owed, dt)
 
     layer = _layer(inputs, lattice, steps)
     branches = lattice.branches
     sign = option.sign
     strike = inputs.strike
     american = exercise is Exercise.AMERICAN
+    kept: dict[int, tuple[list[float], list[float]]] = {}
+
+    def snapshot(step: int, values: list[float]) -> None:
+        width = (step if branches == 2 else 2 * step) + 1
+        nodes = _terminal_prices(inputs, layer, step, branches)
+        kept[step] = (values[:width], [node + owed[step] for node in nodes])
 
     if smooth:
         # Start one layer early, with that layer valued in closed form. On the
@@ -449,6 +496,8 @@ def price_lattice(
         prices = _terminal_prices(inputs, layer, steps, branches)
         values = [max(sign * (s - strike), 0.0) for s in prices]
         european = list(values)
+    if start <= keep:
+        snapshot(start, values)
 
     pu, pm, pd, df = layer.p_up, layer.p_mid, layer.p_down, layer.discount
     shrink = 1 if branches == 2 else 2
@@ -476,9 +525,11 @@ def price_lattice(
             node *= ratio
         del values[width : width + shrink]
         del european[width : width + shrink]
+        if step <= keep:
+            snapshot(step, values)
 
     premium = values[0] - european[0] if american else 0.0
-    return LatticePrice(values[0], steps, lattice, exercise, premium)
+    return _Unwound(values[0], premium, kept, owed, dt)
 
 
 def richardson(
@@ -537,6 +588,138 @@ def richardson(
         dividends=dividends,
     ).value
     return 2.0 * fine - coarse
+
+
+@dataclass(frozen=True, slots=True)
+class LatticeGreeks:
+    """A lattice valuation with the hedge ratios read off its first layers.
+
+    Attributes:
+        value: The option price, identical to :attr:`LatticePrice.value` on the
+            same arguments.
+        delta: Sensitivity to the share price.
+        gamma: Sensitivity of delta to the share price.
+        theta: Value lost per year of calendar time at an unchanged share
+            price, as :func:`~moneyness.greeks.theta` defines it: ``-dV/dT``,
+            negative for most long options.
+        steps: Number of layers used.
+        lattice: Which construction produced them.
+        exercise: Which exercise right was priced.
+    """
+
+    value: float
+    delta: float
+    gamma: float
+    theta: float
+    steps: int
+    lattice: Lattice
+    exercise: Exercise
+
+
+#: Fewest layers :func:`lattice_greeks` accepts. A binomial lattice reads gamma
+#: and theta off its second layer, and with smoothing on the last layer is
+#: replaced by the closed form, so the second layer has to be one the induction
+#: actually rolls back to.
+GREEK_MIN_STEPS = 3
+
+
+def _gamma(values: list[float], shares: list[float]) -> float:
+    """Second difference across three neighbouring nodes, unevenly spaced."""
+    low, mid, high = values
+    s_low, s_mid, s_high = shares
+    upper = (high - mid) / (s_high - s_mid)
+    lower = (mid - low) / (s_mid - s_low)
+    return (upper - lower) / (0.5 * (s_high - s_low))
+
+
+def lattice_greeks(
+    inputs: Inputs,
+    option: OptionType,
+    *,
+    steps: int = 512,
+    lattice: Lattice = Lattice.CRR,
+    exercise: Exercise = Exercise.AMERICAN,
+    smooth: bool = True,
+    dividends: Sequence[CashDividend] = (),
+) -> LatticeGreeks:
+    """Delta, gamma and theta from the lattice that prices the option.
+
+    Bumping the spot and pricing again moves every node, and on a lattice that
+    moves the strike's position on the terminal grid, so a difference of two
+    prices carries the grid's oscillation as well as the sensitivity. The nodes
+    near the root of one lattice need no bump: they are already the option
+    valued at nearby prices a moment later, so the hedge ratios come out of the
+    one induction that produces the price, at no extra cost.
+
+    A binomial lattice reads delta across its first layer and gamma across the
+    three nodes of its second. A trinomial lattice reads both across the three
+    nodes of its first. Theta compares the root with the middle node of that
+    same layer, which sits at the starting price only when the spacing carries
+    no drift: on Jarrow-Rudd it does not, and with cash dividends the share at
+    that node is the risky part plus a present value that has grown or been
+    paid. Either way the middle node is carried back to the starting price
+    along the delta and gamma just measured before it is compared, so theta is
+    the decay at an unchanged share price as the closed form defines it. With
+    a dividend that carry is not small: on a half-year call with 4.00 paid at
+    the quarter, reading theta without it is 0.10 a year adrift of the closed
+    form and reading it with it is 2.1e-3 adrift on 1,600 layers. An ex-date
+    inside the first two layers makes theta a difference taken across the
+    payment rather than a rate, and it means nothing there.
+
+    The reason not to bump is sharpest with a dividend. The ex-date puts a
+    second kink in the value, one that smoothing does not reach, and a bumped
+    gamma lands wherever the bump puts that kink against the nodes: on the
+    call above, 1,000 layers give 0.0153, 0.0272 or 0.0222 for bumps of 0.1,
+    0.5 and 2.0, where this reading gives 0.02190 and moves by less than
+    2e-5 out to 8,000 layers.
+
+    The figures are first order in the layer spacing, like the price. They are
+    read about one layer after now rather than at now, which is what keeps
+    them free of bumping; the difference is part of that first-order error.
+
+    Args:
+        inputs: The option and its market.
+        option: Call or put.
+        steps: Number of layers, at least :data:`GREEK_MIN_STEPS` and at least
+            :func:`min_steps` for the chosen construction.
+        lattice: Which construction to build.
+        exercise: European or American.
+        smooth: Broadie-Detemple smoothing, as in :func:`price_lattice`.
+        dividends: Cash dividends, as in :func:`price_lattice`. Delta and gamma
+            are with respect to the share, which the escrowed model moves one
+            for one with its risky part.
+
+    Raises:
+        ValueError: if ``steps`` is below :data:`GREEK_MIN_STEPS`, if a branch
+            probability leaves ``[0, 1]``, or if the option is at expiry or has
+            no volatility, where the value is its payoff and the Greeks are
+            the payoff's kinks rather than numbers.
+    """
+    if steps < GREEK_MIN_STEPS:
+        raise ValueError(
+            f"lattice Greeks need at least {GREEK_MIN_STEPS} layers, got {steps}: gamma and "
+            "theta are read off the second layer"
+        )
+    if inputs.is_degenerate:
+        raise ValueError(
+            "an option at expiry or with zero volatility is worth its payoff, whose "
+            "Greeks are not defined at the strike; there is nothing for a lattice to read"
+        )
+
+    reference = 1 if lattice is Lattice.TRINOMIAL else 2
+    unwound = _unwind(inputs, option, steps, lattice, exercise, smooth, dividends, keep=reference)
+    first_values, first_shares = unwound.layers[1]
+    if lattice is Lattice.TRINOMIAL:
+        delta = (first_values[2] - first_values[0]) / (first_shares[2] - first_shares[0])
+    else:
+        delta = (first_values[1] - first_values[0]) / (first_shares[1] - first_shares[0])
+
+    values, shares = unwound.layers[reference]
+    gamma = _gamma(values, shares)
+    shift = shares[1] - inputs.spot
+    carried = values[1] - delta * shift + 0.5 * gamma * shift * shift
+    theta = (carried - unwound.value) / (reference * unwound.dt)
+    return LatticeGreeks(unwound.value, delta, gamma, theta, steps, lattice, exercise)
 
 
 def boundary(

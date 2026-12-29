@@ -70,6 +70,7 @@ from .lattice import (
     Lattice,
     boundary,
     escrowed,
+    lattice_greeks,
     min_steps,
     price_lattice,
     richardson,
@@ -575,6 +576,20 @@ def _run_american(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if args.greeks:
+        try:
+            read = lattice_greeks(
+                inputs,
+                option,
+                steps=args.steps,
+                lattice=lattice,
+                smooth=not args.raw,
+                dividends=dividends,
+            )
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+
     american = price_lattice(
         inputs, option, steps=args.steps, lattice=lattice, smooth=not args.raw, dividends=dividends
     )
@@ -611,6 +626,12 @@ def _run_american(args: argparse.Namespace) -> int:
             ("bjerksund-stensland 1993", f"{bjerksund_stensland(inputs, option):.10f}"),
             ("bjerksund-stensland 2002", f"{bjerksund_stensland_2002(inputs, option):.10f}"),
             ("bs trigger price", _format_trigger(trigger_price(inputs, option))),
+        ]
+    if args.greeks:
+        rows += [
+            ("delta", f"{read.delta:.10f}"),
+            ("gamma", f"{read.gamma:.10f}"),
+            ("theta (per year)", f"{read.theta:.10f}"),
         ]
     width = max(len(name) for name, _ in rows)
     for name, value in rows:
@@ -1626,6 +1647,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     american_parser.add_argument(
         "--boundary-rows", type=int, default=12, help="how many boundary rows to show"
+    )
+    american_parser.add_argument(
+        "--greeks",
+        action="store_true",
+        help=(
+            "also print the american delta, gamma and theta, read off the first "
+            "layers of the same lattice"
+        ),
     )
     american_parser.add_argument(
         "--cash-dividend",
