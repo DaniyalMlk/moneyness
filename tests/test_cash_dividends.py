@@ -11,6 +11,8 @@ the lattice is checked against it.
 from __future__ import annotations
 
 import math
+import subprocess
+import sys
 
 import pytest
 
@@ -245,3 +247,36 @@ def test_extrapolation_passes_the_dividends_through() -> None:
     reference = roll_geske_whaley(80.0, 82.0, 0.25, 1.0 / 3.0, 0.06, 4.0, 0.30)
     extrapolated = richardson(HAUG, OptionType.CALL, steps=400, dividends=HAUG_DIVIDEND)
     assert extrapolated == pytest.approx(reference, abs=2.5e-3)
+
+
+# --- the command ------------------------------------------------------------------ #
+
+
+def run(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "moneyness.cli", *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_american_command_takes_cash_dividends() -> None:
+    market = ["american", "--spot", "80", "--strike", "82", "--time", repr(1.0 / 3.0)]
+    market += ["--rate", "0.06", "--vol", "0.3", "--steps", "400"]
+    done = run(*market, "--cash-dividend", "0.25:4")
+    assert done.returncode == 0, done.stderr
+    american = next(
+        line for line in done.stdout.splitlines() if line.strip().startswith("american ")
+    )
+    assert float(american.split()[-1]) == pytest.approx(4.3860, abs=4e-3)
+    assert "4 at 0.25" in done.stdout
+    assert "bjerksund" not in done.stdout
+
+    malformed = run(*market, "--cash-dividend", "0.25")
+    assert malformed.returncode == 2
+    assert "TIME:AMOUNT" in malformed.stderr
+
+    too_much = run(*market, "--cash-dividend", "0.25:90")
+    assert too_much.returncode == 1
+    assert "nothing is left" in too_much.stderr

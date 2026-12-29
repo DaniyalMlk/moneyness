@@ -64,7 +64,16 @@ from .heston_mc import asian as heston_asian
 from .heston_mc import barrier as heston_barrier
 from .heston_mc import european as heston_european
 from .implied import Method, Quote, black, bounds, implied_vol, solve
-from .lattice import Exercise, Lattice, boundary, min_steps, price_lattice, richardson
+from .lattice import (
+    CashDividend,
+    Exercise,
+    Lattice,
+    boundary,
+    escrowed,
+    min_steps,
+    price_lattice,
+    richardson,
+)
 from .lookback import (
     expected_maximum,
     expected_minimum,
@@ -533,12 +542,31 @@ def _format_trigger(level: float) -> str:
     return "never reached" if math.isinf(level) else f"{level:.10f}"
 
 
+def _cash_dividend(text: str) -> CashDividend:
+    """``TIME:AMOUNT`` as a cash dividend, for argparse to report on failure."""
+    when, sep, amount = text.partition(":")
+    if not sep:
+        raise argparse.ArgumentTypeError(
+            f"a cash dividend is written TIME:AMOUNT, such as 0.25:1.5, got {text!r}"
+        )
+    try:
+        return CashDividend(float(when), float(amount))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
+
 def _run_american(args: argparse.Namespace) -> int:
     inputs = _inputs_of(args)
     option = _option_of(args)
     lattice = Lattice(args.lattice)
+    dividends = tuple(args.cash_dividend)
+    try:
+        risky = escrowed(inputs, dividends)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
 
-    floor = min_steps(inputs, lattice)
+    floor = min_steps(risky, lattice)
     if args.steps < floor:
         print(
             f"error: {args.steps} layers is below the {floor} this lattice needs "
@@ -547,7 +575,9 @@ def _run_american(args: argparse.Namespace) -> int:
         )
         return 1
 
-    american = price_lattice(inputs, option, steps=args.steps, lattice=lattice, smooth=not args.raw)
+    american = price_lattice(
+        inputs, option, steps=args.steps, lattice=lattice, smooth=not args.raw, dividends=dividends
+    )
     european = price_lattice(
         inputs,
         option,
@@ -555,9 +585,10 @@ def _run_american(args: argparse.Namespace) -> int:
         lattice=lattice,
         exercise=Exercise.EUROPEAN,
         smooth=not args.raw,
+        dividends=dividends,
     )
     extrapolated = richardson(
-        inputs, option, steps=args.steps, lattice=lattice, smooth=not args.raw
+        inputs, option, steps=args.steps, lattice=lattice, smooth=not args.raw, dividends=dividends
     )
 
     rows: list[tuple[str, str]] = [
@@ -566,19 +597,27 @@ def _run_american(args: argparse.Namespace) -> int:
         ("smoothing", "off" if args.raw else "on"),
         ("american", f"{american.value:.10f}"),
         ("european (lattice)", f"{european.value:.10f}"),
-        ("european (closed form)", f"{price(inputs, option):.10f}"),
+        ("european (closed form)", f"{price(risky, option):.10f}"),
         ("early exercise premium", f"{american.early_exercise_premium:.10f}"),
         ("american (extrapolated)", f"{extrapolated:.10f}"),
-        ("bjerksund-stensland 1993", f"{bjerksund_stensland(inputs, option):.10f}"),
-        ("bjerksund-stensland 2002", f"{bjerksund_stensland_2002(inputs, option):.10f}"),
-        ("bs trigger price", _format_trigger(trigger_price(inputs, option))),
     ]
+    if dividends:
+        # Both approximations and the trigger are written for a continuous
+        # yield. Applied to the escrowed spot they would price an option that
+        # has no dividend date to exercise ahead of, so they are left out.
+        rows.append(("cash dividends", ", ".join(f"{d.amount:g} at {d.time:g}" for d in dividends)))
+    else:
+        rows += [
+            ("bjerksund-stensland 1993", f"{bjerksund_stensland(inputs, option):.10f}"),
+            ("bjerksund-stensland 2002", f"{bjerksund_stensland_2002(inputs, option):.10f}"),
+            ("bs trigger price", _format_trigger(trigger_price(inputs, option))),
+        ]
     width = max(len(name) for name, _ in rows)
     for name, value in rows:
         print(f"{name:>{width}}  {value}")
 
     if args.boundary:
-        curve = boundary(inputs, option, steps=args.steps, lattice=lattice)
+        curve = boundary(inputs, option, steps=args.steps, lattice=lattice, dividends=dividends)
         print()
         if len(curve) <= 1:
             print("the exercise region is empty: early exercise is never optimal here.")
@@ -1587,6 +1626,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     american_parser.add_argument(
         "--boundary-rows", type=int, default=12, help="how many boundary rows to show"
+    )
+    american_parser.add_argument(
+        "--cash-dividend",
+        type=_cash_dividend,
+        action="append",
+        default=[],
+        metavar="TIME:AMOUNT",
+        help="a dividend of AMOUNT paid at year fraction TIME; repeat for more than one",
     )
     american_parser.set_defaults(handler=_run_american)
 
