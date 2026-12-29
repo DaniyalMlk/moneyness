@@ -71,6 +71,7 @@ from .lattice import (
     boundary,
     escrowed,
     lattice_greeks,
+    lattice_implied_vol,
     min_steps,
     price_lattice,
     richardson,
@@ -205,6 +206,14 @@ def _run_greeks(args: argparse.Namespace) -> int:
 def _run_iv(args: argparse.Namespace) -> int:
     quote = Quote(args.spot, args.strike, args.time, args.rate, args.price, carry=_carry_from(args))
     option = _option_of(args)
+    if args.american:
+        return _run_american_iv(args, quote, option)
+    if args.cash_dividend:
+        print(
+            "error: --cash-dividend reaches the lattice only; add --american to invert it",
+            file=sys.stderr,
+        )
+        return 1
     limits = bounds(quote, option)
     method = Method.BRENT if args.brent else Method.NEWTON
     try:
@@ -222,6 +231,40 @@ def _run_iv(args: argparse.Namespace) -> int:
     print(f"{'iterations':>20}  {solution.iterations}")
     print(f"{'price residual':>20}  {solution.residual:.3e}")
     print(f"{'arbitrage bounds':>20}  [{limits.lower:.10f}, {limits.upper:.10f}]")
+    return 0
+
+
+def _run_american_iv(args: argparse.Namespace, quote: Quote, option: OptionType) -> int:
+    """Invert the lattice rather than the formula, and show what the formula reads."""
+    if args.brent:
+        print(
+            "error: --brent chooses the European solver and has no lattice meaning",
+            file=sys.stderr,
+        )
+        return 1
+    lattice = Lattice(args.lattice)
+    try:
+        found = lattice_implied_vol(
+            quote, option, steps=args.steps, lattice=lattice, dividends=tuple(args.cash_dividend)
+        )
+    except ValueError as error:
+        print(f"could not invert the quote: {error}", file=sys.stderr)
+        return 1
+    try:
+        european = f"{solve(quote, option).vol:.10f}"
+    except ValueError:
+        european = "none: the quote is outside the European bounds"
+    rows = [
+        ("implied volatility", f"{found.vol:.10f}"),
+        ("european reading", european),
+        ("lattice", lattice.value),
+        ("layers", str(found.steps)),
+        ("valuations", str(found.iterations)),
+        ("price residual", f"{found.residual:.3e}"),
+    ]
+    width = max(len(name) for name, _ in rows)
+    for name, value in rows:
+        print(f"{name:>{width}}  {value}")
     return 0
 
 
@@ -1542,6 +1585,31 @@ def _parser() -> argparse.ArgumentParser:
     iv_parser.add_argument("--price", type=float, required=True, help="quoted option price")
     iv_parser.add_argument(
         "--brent", action="store_true", help="use Brent rather than safeguarded Newton"
+    )
+    iv_parser.add_argument(
+        "--american",
+        action="store_true",
+        help=(
+            "invert the american lattice price rather than the european formula, "
+            "so the early-exercise premium is not read as volatility"
+        ),
+    )
+    iv_parser.add_argument(
+        "--steps", type=int, default=512, help="lattice layers, with --american"
+    )
+    iv_parser.add_argument(
+        "--lattice",
+        choices=[item.value for item in Lattice],
+        default=Lattice.CRR.value,
+        help="which lattice construction to invert, with --american",
+    )
+    iv_parser.add_argument(
+        "--cash-dividend",
+        type=_cash_dividend,
+        action="append",
+        default=[],
+        metavar="TIME:AMOUNT",
+        help="a dividend of AMOUNT paid at year fraction TIME, with --american; repeatable",
     )
     iv_parser.set_defaults(handler=_run_iv)
 

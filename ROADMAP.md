@@ -1207,3 +1207,44 @@ amount. Read without the correction, theta on a half-year European call with
 layers, and the error did not shrink with more layers. With it the error is
 2.1e-3 and first order.
 
+## Phase 31 — Implied volatility from the lattice
+
+Retires a line of phase 27's list. Implied volatility inverted the European
+formula only, so an American price came back with its early-exercise premium
+read as volatility.
+
+- [x] `lattice_implied_vol` with the arguments of `price_lattice` and a
+      `Quote`, returning `LatticeImplied`: the volatility, the price residual,
+      the valuations taken and the lattice inverted
+- [x] A bracketing secant search in volatility, the Illinois variant of
+      regula falsi, because the lattice price is continuous in volatility but
+      only piecewise smooth; it stops at a bracket of 1e-12
+- [x] The bracket's lower end at the lowest volatility the construction can
+      carry at the layer count asked for, and its upper end at
+      `IMPLIED_VOL_CEILING`
+- [x] Refused: an American quote below what exercising now collects, one
+      equal to it, which a whole range of volatilities reproduces, and one
+      outside the prices the bracket's two ends produce
+- [x] Round trips over three volatilities, both options, all three
+      constructions, both exercise rights and a cash dividend, each back to
+      1e-9
+- [x] `iv --american`, with `--steps`, `--lattice` and `--cash-dividend`,
+      printing the European reading of the same quote beside the lattice's
+- [x] The known-gaps line and its predicate retired, and the 22.4% it quoted
+      moved to the section that explains it, still recomputed
+
+### Two quotes that looked invertible
+
+The first round trips included an American put at 5% volatility, and the
+search returned the bottom of its bracket. Below about 6% that put is
+exercised at once, so its price is flat at the strike less the spot, and
+every volatility in that range reproduces it. Returning one of them would
+have been returning the bracket's end and calling it an answer, so such a
+quote is now refused.
+
+The stability-floor test was first written with a strike of 100 on a carry of
+0.5. That call is so far in the money on the forward that its price barely
+depends on the volatility, and the lattice's discretisation error was larger
+than the price change the test meant to detect. Struck at the forward, the
+price does depend on the volatility, and the floor shows up.
+

@@ -2035,3 +2035,61 @@ def test_american_greeks_refuse_too_few_layers(capsys: pytest.CaptureFixture[str
     captured = capsys.readouterr()
     assert "at least 3 layers" in captured.err
     assert captured.out == ""
+
+
+def _iv_rows(out: str) -> dict[str, str]:
+    return {
+        line.rsplit("  ", 1)[0].strip(): line.rsplit("  ", 1)[1].strip()
+        for line in out.strip().splitlines()
+    }
+
+
+def test_iv_american_inverts_the_lattice_and_shows_the_european_reading(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from moneyness import CashDividend, Inputs, OptionType, price_lattice
+
+    priced = price_lattice(
+        Inputs(100.0, 100.0, 0.5, 0.05, 0.30),
+        OptionType.CALL,
+        steps=400,
+        dividends=[CashDividend(0.25, 4.0)],
+    ).value
+    argv = [
+        "iv", "--spot", "100", "--strike", "100", "--time", "0.5", "--rate", "0.05",
+        "--price", repr(priced), "--american", "--steps", "400", "--cash-dividend", "0.25:4",
+    ]  # fmt: skip
+    assert main(argv) == 0
+    rows = _iv_rows(capsys.readouterr().out)
+    assert float(rows["implied volatility"]) == pytest.approx(0.30, abs=1e-9)
+    assert float(rows["european reading"]) < 0.24
+    assert rows["layers"] == "400"
+
+
+def test_iv_american_reports_a_quote_it_cannot_invert(capsys: pytest.CaptureFixture[str]) -> None:
+    argv = [
+        "iv", "--spot", "80", "--strike", "100", "--time", "1", "--rate", "0.08",
+        "--put", "--price", "15", "--american",
+    ]  # fmt: skip
+    assert main(argv) == 1
+    assert "never worth less than that" in capsys.readouterr().err
+
+
+def test_iv_refuses_a_cash_dividend_without_the_lattice(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = [
+        "iv", "--spot", "100", "--strike", "100", "--time", "0.5", "--rate", "0.05",
+        "--price", "7.78", "--cash-dividend", "0.25:4",
+    ]  # fmt: skip
+    assert main(argv) == 1
+    assert "add --american" in capsys.readouterr().err
+
+
+def test_iv_american_and_brent_do_not_combine(capsys: pytest.CaptureFixture[str]) -> None:
+    argv = [
+        "iv", "--spot", "100", "--strike", "100", "--time", "1", "--rate", "0.05",
+        "--price", "10", "--american", "--brent",
+    ]  # fmt: skip
+    assert main(argv) == 1
+    assert "European solver" in capsys.readouterr().err

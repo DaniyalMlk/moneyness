@@ -358,6 +358,40 @@ and 6.3e-6, theta -6.1e-3 and -1.5e-3, at 400 and 1,600 layers. The figures
 are read about one layer after now, which is what spares them a bump, and
 that offset is part of the first-order error.
 
+### Implied volatility from an American price
+
+`implied_vol` inverts the European formula, so an American price handed to it
+comes back with the early-exercise premium read as volatility. A one-year
+at-the-money American put with an 8% rate, priced at 20% volatility on 2,000
+layers, reads back as 22.4%. `lattice_implied_vol` inverts the lattice that
+priced it, with the same exercise right and dividends, and reads back 20%.
+
+```python
+from moneyness import CashDividend, OptionType, Quote, lattice_implied_vol
+
+quote = Quote(100.0, 100.0, 0.5, 0.05, 7.7841760915)
+lattice_implied_vol(quote, OptionType.CALL, steps=1000, dividends=[CashDividend(0.25, 4.0)])
+```
+
+```bash
+moneyness iv --spot 100 --strike 100 --time 0.5 --rate 0.05 --price 7.7841760915 \
+             --american --steps 1000 --cash-dividend 0.25:4
+```
+
+That call pays 4.00 at the quarter and was priced at 30%. The command prints
+0.3000000000, and beside it the European reading of the same quote, 0.2327,
+which is what the formula makes of a call it cannot see the dividend on.
+
+A lattice price is continuous in volatility but only piecewise smooth, since
+the nodes move with it, so the search is a bracketing secant (the Illinois
+variant of regula falsi) rather than Newton, and it narrows the bracket to
+1e-12 in volatility in about ten valuations. Two quotes are refused rather than
+inverted. One no higher than what exercising now collects: below a certain
+volatility an American is exercised at once and its price is flat, so every
+volatility in that range reproduces it. And one below what the lattice can
+produce at the lowest volatility it can carry at the layer count asked for,
+which with a steep carry is not small.
+
 ## A second decision: what the tolerances mean
 
 Several tests assert against a *conditioning bound* rather than a fixed
@@ -1515,11 +1549,6 @@ are not listed here.
   and simulation alike, prices a European. The finite-difference solver, the
   one route to early exercise off a lattice, takes a local volatility and
   cannot take a stochastic one.
-- **Implied volatility inverts the European price only.** Given an American
-  price it returns the volatility at which a European would cost as much. A
-  one-year at-the-money American put with an 8% rate, priced at 20%
-  volatility on 2,000 steps, reads back as 22.4%: the early-exercise premium
-  taken for volatility.
 - **A simulation returns no Greeks.** It returns a price and its standard
   error; hedge ratios off it mean differencing by hand, with the noise of two
   estimates in the difference. The lattice and the finite-difference solver
@@ -1641,7 +1670,8 @@ Phase 27 lists what the package does not do, with a check behind each line
 that fails when the gap closes. Phase 28 takes a private type out of a public
 signature and adds the check that would have caught it: every type a root
 signature is written in can be named from the root. Phase 29 puts cash
-dividends on the lattice, and phase 30 reads delta, gamma and theta off it.
+dividends on the lattice, phase 30 reads delta, gamma and theta off it,
+and phase 31 inverts it for an implied volatility.
 
-All thirty phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
+All thirty-one phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
 the package index.

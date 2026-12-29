@@ -40,7 +40,6 @@ from moneyness import (
     bjerksund_stensland_2002,
     heston,
     heston_mc,
-    implied,
     lattice,
     monte_carlo,
     pde,
@@ -225,33 +224,6 @@ def heston_has_no_early_exercise() -> None:
 
 #: The at-the-money American put the README quotes: spot and strike 100, one
 #: year, an 8% rate and 20% volatility, priced on 2,000 CRR steps.
-AMERICAN_PUT = Inputs(100.0, 100.0, 1.0, 0.08, 0.20)
-AMERICAN_STEPS = 2000
-
-
-def implied_volatility_of_an_american_price() -> float:
-    american = lattice.price_lattice(AMERICAN_PUT, OptionType.PUT, steps=AMERICAN_STEPS)
-    quote = implied.Quote(100.0, 100.0, 1.0, 0.08, american.value)
-    return implied.implied_vol(quote, OptionType.PUT)
-
-
-def implied_volatility_inverts_the_european_only() -> None:
-    """An American price goes in, and the early-exercise premium comes out as vol.
-
-    The European price at the same volatility is inverted alongside as the
-    control, so the bias is the exercise premium and not the solver.
-    """
-    assert fields(implied.Quote) == ("spot", "strike", "time", "rate", "price", "carry")
-    assert parameters(implied.solve) == ("quote", "option", "method")
-    assert {method.name for method in implied.Method} == {"BOUND", "NEWTON", "BRENT"}
-    european = moneyness.price(AMERICAN_PUT, OptionType.PUT)
-    control = implied.implied_vol(
-        implied.Quote(100.0, 100.0, 1.0, 0.08, european), OptionType.PUT
-    )
-    assert control == pytest.approx(0.20, rel=1e-10, abs=0.0)
-    assert implied_volatility_of_an_american_price() > 0.22
-
-
 def simulations_return_no_greeks() -> None:
     """A simulation hands back a price and nothing to hedge with.
 
@@ -286,10 +258,6 @@ GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
     (
         "There is no early exercise under Heston.",
         heston_has_no_early_exercise,
-    ),
-    (
-        "Implied volatility inverts the European price only.",
-        implied_volatility_inverts_the_european_only,
     ),
     (
         "A simulation returns no Greeks.",
@@ -330,14 +298,6 @@ def test_the_section_is_bounded_by_the_heading_that_follows_it() -> None:
     headings = re.findall(r"^## .+$", README.read_text(encoding="utf-8"), re.MULTILINE)
     assert headings.count(SECTION) == 1
     assert headings[headings.index(SECTION) + 1] == NEXT_SECTION
-
-
-def test_the_quoted_bias_is_the_measured_one() -> None:
-    """The figure on the page is recomputed, to the digits it is quoted to."""
-    measured = implied_volatility_of_an_american_price()
-    quoted = re.search(r"reads back as (\d+\.\d)%", gaps_section())
-    assert quoted is not None, "the quoted implied volatility moved; fix the pattern"
-    assert f"{measured * 100:.1f}" == quoted.group(1)
 
 
 def test_the_producer_scan_reads_both_shapes() -> None:
