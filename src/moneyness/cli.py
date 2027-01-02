@@ -83,6 +83,7 @@ from .lookback import (
     maximum_cdf,
     minimum_cdf,
 )
+from .mc_greeks import asian_greeks
 from .monte_carlo import Barrier, Lookback, Settings
 from .monte_carlo import lookback as simulate_lookback
 from .pde import LocalVolError, Mesh, dupire_local_vol, price_pde
@@ -200,6 +201,54 @@ def _run_greeks(args: argparse.Namespace) -> int:
         print(f"{name:>{width}}  {value:>18.10f}")
     print()
     print("vega is per unit of volatility and theta is per year.")
+    return 0
+
+
+def _run_simulated_greeks(args: argparse.Namespace) -> int:
+    """Delta, gamma and vega estimated on the paths, each with its standard error.
+
+    With one fixing the option is a European and the closed forms are printed
+    beside the estimates, with the gap in standard errors, which is how a
+    reader tells a working estimator from a noisy one before trusting it on an
+    Asian, where there is nothing to compare with.
+    """
+    if args.fixings < 1:
+        raise SystemExit("--fixings must be at least 1")
+    inputs = _inputs_of(args)
+    option = _option_of(args)
+    settings = Settings(paths=args.paths, seed=args.seed)
+    result = asian_greeks(inputs, option, args.fixings, settings)
+    european = args.fixings == 1
+    exact: dict[str, float] = {}
+    if european:
+        exact = {
+            "price": price(inputs, option),
+            "delta": delta(inputs, option),
+            "gamma": gamma(inputs),
+            "vega": vega(inputs),
+        }
+    payoff = "European" if european else f"arithmetic Asian over {args.fixings} fixings"
+    print(f"payoff     {payoff} {option.value}")
+    print(f"paths      {result.value.paths} in {result.value.samples} antithetic pairs")
+    header = f"{'':>6}{'estimate':>16}{'std error':>13}"
+    if european:
+        header += f"{'closed form':>16}{'gap':>10}"
+    print(header)
+    estimates = (
+        ("price", result.value),
+        ("delta", result.delta),
+        ("gamma", result.gamma),
+        ("vega", result.vega),
+    )
+    for name, estimate in estimates:
+        line = f"{name:>6}{estimate.value:>16.8f}{estimate.standard_error:>13.2e}"
+        if european:
+            gap = (estimate.value - exact[name]) / estimate.standard_error
+            line += f"{exact[name]:>16.8f}{gap:>+10.2f}"
+        print(line)
+    print()
+    print("vega is per unit of volatility; gap is in standard errors.")
+    print("The price carries no control variate, so it matches the Greeks it is read with.")
     return 0
 
 
@@ -1579,6 +1628,30 @@ def _parser() -> argparse.ArgumentParser:
     _add_market(greeks_parser)
     greeks_parser.add_argument("--vol", type=float, required=True, help="annualised volatility")
     greeks_parser.set_defaults(handler=_run_greeks)
+
+    simulated_parser = sub.add_parser(
+        "simulated-greeks",
+        help="delta, gamma and vega estimated on simulated paths, with standard errors",
+        description=(
+            "Estimates delta and vega pathwise and gamma by a likelihood ratio, on "
+            "the paths that price the option, each with its standard error. One "
+            "fixing is a European and is shown against the closed forms; more "
+            "fixings price an arithmetic-average option, which has none."
+        ),
+    )
+    _add_market(simulated_parser)
+    simulated_parser.add_argument(
+        "--vol", type=float, required=True, help="annualised lognormal volatility"
+    )
+    simulated_parser.add_argument(
+        "--fixings",
+        type=int,
+        default=1,
+        help="equally spaced monitoring dates, the last at expiry; 1 is a European",
+    )
+    simulated_parser.add_argument("--paths", type=int, default=100_000, help="paths simulated")
+    simulated_parser.add_argument("--seed", type=int, default=0, help="seed for the paths")
+    simulated_parser.set_defaults(handler=_run_simulated_greeks)
 
     iv_parser = sub.add_parser("iv", help="imply volatility from a quoted price")
     _add_market(iv_parser)

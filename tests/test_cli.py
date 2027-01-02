@@ -2093,3 +2093,89 @@ def test_iv_american_and_brent_do_not_combine(capsys: pytest.CaptureFixture[str]
     ]  # fmt: skip
     assert main(argv) == 1
     assert "European solver" in capsys.readouterr().err
+
+
+def _rows(out: str) -> dict[str, list[float]]:
+    """The numeric rows of a ``simulated-greeks`` table, keyed by their label."""
+    rows: dict[str, list[float]] = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) > 1 and parts[0] in {"price", "delta", "gamma", "vega"}:
+            if parts[1] == "is":
+                continue  # the footnote that says what vega is measured in
+            rows[parts[0]] = [float(part) for part in parts[1:]]
+    return rows
+
+
+def test_simulated_greeks_prints_each_estimate_beside_its_closed_form(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from moneyness import greeks
+    from moneyness.mc_greeks import european_greeks
+    from moneyness.monte_carlo import Settings
+
+    argv = ["simulated-greeks", "--spot", "100", "--strike", "95", "--time", "0.5"]
+    argv += ["--rate", "0.04", "--vol", "0.22", "--paths", "20000", "--seed", "4"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "European call" in out
+    assert "20000 in 10000 antithetic pairs" in out
+    rows = _rows(out)
+    inputs = Inputs(100.0, 95.0, 0.5, 0.04, 0.22)
+    result = european_greeks(inputs, OptionType.CALL, Settings(paths=20_000, seed=4))
+    exact = {
+        "price": price(inputs, OptionType.CALL),
+        "delta": greeks.delta(inputs, OptionType.CALL),
+        "gamma": greeks.gamma(inputs),
+        "vega": greeks.vega(inputs),
+    }
+    for name, estimate in (
+        ("price", result.value),
+        ("delta", result.delta),
+        ("gamma", result.gamma),
+        ("vega", result.vega),
+    ):
+        printed, error, closed, gap = rows[name]
+        assert printed == pytest.approx(estimate.value, abs=5e-9)
+        assert error == pytest.approx(estimate.standard_error, rel=0.01)
+        assert closed == pytest.approx(exact[name], abs=5e-9)
+        deviations = (estimate.value - exact[name]) / estimate.standard_error
+        assert gap == pytest.approx(deviations, abs=0.006)
+        assert abs(gap) < 4.0
+
+
+def test_simulated_greeks_over_fixings_has_no_closed_form_column(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    argv = ["simulated-greeks", "--spot", "100", "--strike", "100", "--time", "1"]
+    argv += ["--vol", "0.25", "--fixings", "12", "--paths", "4000", "--put"]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "arithmetic Asian over 12 fixings put" in out
+    assert "closed form" not in out
+    rows = _rows(out)
+    assert all(len(values) == 2 for values in rows.values())
+    assert rows["delta"][0] < 0.0 < rows["gamma"][0]
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--paths", "1"], "error: paths must be at least 2, got 1"),
+        (["--time", "0"], "error: time must be positive for a simulation, got 0.0"),
+    ],
+)
+def test_simulated_greeks_refuses_what_it_cannot_simulate(
+    extra: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["simulated-greeks", "--spot", "100", "--strike", "100", "--time", "1"]
+    argv += ["--vol", "0.2", *extra]
+    assert main(argv) == 1
+    assert message in capsys.readouterr().err
+
+
+def test_simulated_greeks_refuses_no_fixings() -> None:
+    argv = ["simulated-greeks", "--spot", "100", "--strike", "100", "--time", "1"]
+    argv += ["--vol", "0.2", "--fixings", "0"]
+    with pytest.raises(SystemExit, match="--fixings must be at least 1"):
+        main(argv)
