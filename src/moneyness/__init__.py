@@ -131,6 +131,7 @@ from .lookback import (
     minimum_cdf,
     minimum_shortfall,
 )
+from .mc_greeks import SimulatedGreeks, asian_greeks, european_greeks
 from .monte_carlo import (
     Barrier,
     Estimate,
@@ -295,6 +296,7 @@ __all__ = [
     "SabrParameters",
     "Scheme",
     "Settings",
+    "SimulatedGreeks",
     "Smile",
     "SmilePoint",
     "Solution",
@@ -308,6 +310,7 @@ __all__ = [
     "accuracy_floor",
     "adaptive_quad",
     "asian",
+    "asian_greeks",
     "average_moments",
     "bachelier",
     "bachelier_vega",
@@ -347,6 +350,7 @@ __all__ = [
     "durrleman",
     "escrowed",
     "european",
+    "european_greeks",
     "exchange",
     "exchange_forward",
     "expected_maximum",

@@ -41,6 +41,7 @@ from moneyness import (
     heston,
     heston_mc,
     lattice,
+    mc_greeks,
     monte_carlo,
     pde,
     sabr,
@@ -224,13 +225,26 @@ def heston_has_no_early_exercise() -> None:
 
 #: The at-the-money American put the README quotes: spot and strike 100, one
 #: year, an 8% rate and 20% volatility, priced on 2,000 CRR steps.
-def simulations_return_no_greeks() -> None:
-    """A simulation hands back a price and nothing to hedge with.
+def only_european_and_asian_simulations_return_greeks() -> None:
+    """Greeks come off a simulation for two payoffs under one model, and no others.
 
-    The lattice and the finite-difference solver are the exceptions and are
-    asserted as such, so the line on the page can say precisely which route
-    lacks them.
+    Every public function that returns simulated Greeks is found by type, so
+    one added under any name breaks this. The two that exist take no barrier
+    level and no extreme, and the barrier, lookback and Heston simulators are
+    called and return a bare ``Estimate``, which has no field to carry a Greek.
     """
+    assert functions_producing(mc_greeks.SimulatedGreeks) == [
+        "mc_greeks.asian_greeks",
+        "mc_greeks.european_greeks",
+    ]
+    assert parameters(mc_greeks.european_greeks) == ("inputs", "option", "settings")
+    assert parameters(mc_greeks.asian_greeks) == (
+        "inputs",
+        "option",
+        "steps",
+        "settings",
+        "geometric",
+    )
     assert fields(monte_carlo.Estimate) == (
         "value",
         "standard_error",
@@ -238,8 +252,25 @@ def simulations_return_no_greeks() -> None:
         "paths",
         "control",
     )
-    assert {"delta", "gamma", "theta"} <= set(fields(lattice.LatticeGreeks))
-    assert {"delta", "gamma"} <= set(fields(pde.MeshPrice))
+    inputs = Inputs(100.0, 100.0, 0.5, 0.03, 0.25)
+    settings = monte_carlo.Settings(paths=200)
+    simulated = (
+        monte_carlo.barrier(
+            inputs, OptionType.CALL, 80.0, monte_carlo.Barrier.DOWN_AND_OUT, 4, settings
+        ),
+        monte_carlo.lookback(
+            inputs, OptionType.CALL, monte_carlo.Lookback.FLOATING_STRIKE, 4, settings
+        ),
+        heston_mc.european(
+            heston.Heston(0.04, 1.5, 0.04, 0.5, -0.7),
+            heston.Contract(100.0, 100.0, 0.5, 0.03),
+            OptionType.CALL,
+            4,
+            settings,
+        ),
+    )
+    for result in simulated:
+        assert type(result) is monte_carlo.Estimate
 
 
 GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
@@ -260,8 +291,8 @@ GAPS: tuple[tuple[str, Callable[[], None]], ...] = (
         heston_has_no_early_exercise,
     ),
     (
-        "A simulation returns no Greeks.",
-        simulations_return_no_greeks,
+        "Only a European or an Asian simulation returns Greeks.",
+        only_european_and_asian_simulations_return_greeks,
     ),
 )
 
