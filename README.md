@@ -1549,10 +1549,13 @@ are not listed here.
   and simulation alike, prices a European. The finite-difference solver, the
   one route to early exercise off a lattice, takes a local volatility and
   cannot take a stochastic one.
-- **A simulation returns no Greeks.** It returns a price and its standard
-  error; hedge ratios off it mean differencing by hand, with the noise of two
-  estimates in the difference. The lattice and the finite-difference solver
-  both return them.
+- **Only a European or an Asian simulation returns Greeks.**
+  `european_greeks` and `asian_greeks` estimate delta, gamma and vega on the
+  paths that price the option, under geometric Brownian motion. A barrier or
+  lookback simulation, and every Heston simulation, still returns a price and
+  its standard error only. A barrier's payoff jumps at the level, so a pathwise
+  derivative cannot see it and it would need a likelihood-ratio estimator of
+  its own.
 
 ## Running the tests
 
