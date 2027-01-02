@@ -280,3 +280,23 @@ def test_the_american_command_takes_cash_dividends() -> None:
     too_much = run(*market, "--cash-dividend", "0.25:90")
     assert too_much.returncode == 1
     assert "nothing is left" in too_much.stderr
+
+
+def test_the_front_page_quotes_where_the_call_is_exercised() -> None:
+    """The boundary sentence: how many layers exercise, which one, and at what price."""
+    from pathlib import Path
+
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    start = readme.index("\n### Cash dividends\n")
+    section = " ".join(readme[start : readme.index("\n### ", start + 1)].split())
+    curve = boundary(HAUG, OptionType.CALL, steps=800, dividends=HAUG_DIVIDEND)
+    early = [(when, level) for when, level in curve if when < HAUG.time]
+    assert len(early) == 1
+    when, level = early[0]
+    dt = HAUG.time / 800
+    assert 0.25 - dt - SAME_INSTANT < when < 0.25
+    assert (
+        "At 800 layers the call is exercised at one layer only, the one before the "
+        f"ex-date, at a share price of {level:.2f}."
+    ) in section
+
