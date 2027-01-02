@@ -1248,3 +1248,45 @@ depends on the volatility, and the lattice's discretisation error was larger
 than the price change the test meant to detect. Struck at the forward, the
 price does depend on the volatility, and the floor shows up.
 
+## Phase 32 — Greeks from a simulation
+
+Narrows the last line of phase 27's list. A simulation returned a price and its
+standard error, and a hedge ratio off it meant pricing twice and differencing,
+with the noise of both runs in the difference.
+
+- [x] `european_greeks` and `asian_greeks`, returning `SimulatedGreeks`: the
+      price and delta, gamma and vega, each an `Estimate` with its own standard
+      error, from one set of paths
+- [x] Delta and vega pathwise; gamma as the pathwise delta differentiated
+      through the likelihood ratio of the first increment, because delta's
+      payoff jumps at the strike and a pathwise gamma is zero on every path
+- [x] Antithetic pairs as the independent sample, as the price has them
+- [x] The European as the one-fixing Asian, on one code path, and the price
+      identical to the uncontrolled simulation on the same draws
+- [x] Held to the closed form for the European and, through a geometric mode,
+      for the geometric Asian, the one exact check with more than one fixing;
+      for the arithmetic Asian, held to a bump of its own simulated price on
+      the same random numbers
+- [x] A coverage test that the standard errors are honest
+- [x] `simulated-greeks`, printing a European's estimates beside the closed
+      forms with the gap in standard errors
+- [x] The known-gaps line narrowed to the simulations still without Greeks,
+      and its predicate finding Greeks by type rather than by name
+
+### What the likelihood weight costs
+
+Gamma's weight is `1 / (v sqrt(dt))` with `dt` the first monitoring interval,
+so an Asian's gamma gets noisier as its fixings get denser while its delta does
+not. From 4 fixings to 252 its standard error grows about as the square root of
+the fixing count. The README quotes the measured factor, recomputed by a test.
+
+### A vega and a gamma that are one number
+
+For one fixing the Brownian motion at expiry is `sqrt(T) z`, so vega's pathwise
+weight is exactly `S^2 v T` times gamma's on every path, and their gaps to the
+closed forms agree in standard errors to the last digit. The two weights are
+built by different lines, one from the running Brownian motion and one from the
+first normal, so the identity is asserted as a check that they agree, and the
+coverage test counts gamma's interval and not vega's, which would count the
+same event twice.
+

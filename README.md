@@ -1717,7 +1717,8 @@ that fails when the gap closes. Phase 28 takes a private type out of a public
 signature and adds the check that would have caught it: every type a root
 signature is written in can be named from the root. Phase 29 puts cash
 dividends on the lattice, phase 30 reads delta, gamma and theta off it,
-and phase 31 inverts it for an implied volatility.
+and phase 31 inverts it for an implied volatility. Phase 32 estimates delta,
+gamma and vega on the paths of a European or Asian simulation.
 
-All thirty-one phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
+All thirty-two phases in [the roadmap](ROADMAP.md) are done, and 0.1.0 is on
 the package index.
