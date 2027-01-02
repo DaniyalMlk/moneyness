@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -218,8 +219,8 @@ def test_a_bumped_gamma_is_not_reliable_with_a_dividend_and_this_one_is() -> Non
     The ex-date adds a kink in the value that smoothing does not reach, so a
     bumped second difference depends on where the bump lands against the
     nodes. Three bump sizes on one lattice disagree by more than a third of
-    the gamma; the tree's own reading moves by less than 2e-5 across a
-    fourfold change in layers.
+    the gamma; the tree's own reading moves by less than 2e-5 from 1,000
+    layers to 8,000, which is as far as the README says it measured.
     """
 
     def priced(spot: float) -> float:
@@ -234,7 +235,7 @@ def test_a_bumped_gamma_is_not_reliable_with_a_dividend_and_this_one_is() -> Non
     ]
     read = [
         lattice_greeks(DIVIDEND_CALL, OptionType.CALL, steps=steps, dividends=ONE_DIVIDEND).gamma
-        for steps in (1000, 2000, 4000)
+        for steps in (1000, 2000, 4000, 8000)
     ]
     assert max(bumped) - min(bumped) > 0.33 * read[-1]
     assert max(read) - min(read) < 2e-5
@@ -269,3 +270,66 @@ def test_the_root_hands_out_the_lattice_greeks() -> None:
     assert moneyness.lattice_greeks is lattice_greeks
     assert moneyness.LatticeGreeks is lattice.LatticeGreeks
     assert moneyness.GREEK_MIN_STEPS == lattice.GREEK_MIN_STEPS
+
+
+def lattice_greeks_section() -> str:
+    """The README's lattice-Greeks section, on single lines and cut at the next heading."""
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    start = readme.index("\n### Greeks from the lattice\n")
+    end = readme.index("\n### ", start + 1)
+    return " ".join(readme[start:end].split())
+
+
+def test_the_front_page_quotes_the_bumped_and_the_read_gamma() -> None:
+    """The section's gamma figures, recomputed to the digits they are quoted to."""
+
+    def priced(spot: float) -> float:
+        return lattice.price_lattice(
+            replace(DIVIDEND_CALL, spot=spot), OptionType.CALL, steps=1000, dividends=ONE_DIVIDEND
+        ).value
+
+    here = priced(100.0)
+    small, middle, large = (
+        (priced(100.0 + bump) - 2.0 * here + priced(100.0 - bump)) / bump**2
+        for bump in (0.1, 0.5, 2.0)
+    )
+    read = lattice_greeks(DIVIDEND_CALL, OptionType.CALL, steps=1000, dividends=ONE_DIVIDEND)
+    section = lattice_greeks_section()
+    assert (
+        f"1,000 layers give a bumped gamma of {small:.4f}, {middle:.4f} or {large:.4f} for "
+        "bumps of 0.1, 0.5 and 2.0."
+    ) in section
+    assert f"Read off the tree it is {read.gamma:.5f}," in section
+    assert "and it moves by less than 2e-5 out to 8,000 layers." in section
+
+
+def written(value: float) -> str:
+    """Two significant figures with the exponent as the README writes it: ``-3.3e-5``."""
+    mantissa, exponent = f"{value:.1e}".split("e")
+    return f"{mantissa}e{int(exponent)}"
+
+
+def test_the_front_page_quotes_the_european_errors_at_first_order() -> None:
+    """Each error against the closed form, at 400 and 1,600 layers, to two figures."""
+    inputs = Inputs(100.0, 95.0, 0.5, 0.04, 0.22)
+    errors: dict[str, list[str]] = {"delta": [], "gamma": [], "theta": []}
+    for steps in (400, 1600):
+        read = lattice_greeks(inputs, OptionType.CALL, steps=steps, exercise=Exercise.EUROPEAN)
+        errors["delta"].append(written(read.delta - greeks.delta(inputs, OptionType.CALL)))
+        errors["gamma"].append(written(read.gamma - greeks.gamma(inputs)))
+        errors["theta"].append(written(read.theta - greeks.theta(inputs, OptionType.CALL)))
+    section = lattice_greeks_section()
+    assert "European call at `S=100, K=95, T=0.5, r=0.04, v=0.22`" in section
+    for name, (coarse, fine) in errors.items():
+        assert f"{name} {coarse} and {fine}" in section, name
+    assert "at 400 and 1,600 layers." in section
+
+
+def test_the_front_page_quotes_what_theta_owes_the_dividend() -> None:
+    """The carry term theta has to subtract, on the European version of the call."""
+    risky = lattice.escrowed(DIVIDEND_CALL, ONE_DIVIDEND)
+    owed = 4.0 * math.exp(-DIVIDEND_CALL.rate * 0.25)
+    carry = greeks.delta(risky, OptionType.CALL) * DIVIDEND_CALL.rate * owed
+    section = lattice_greeks_section()
+    assert f"worth {carry:.2f} a year on the European version of that call" in section
+
