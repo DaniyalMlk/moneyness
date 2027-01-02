@@ -392,6 +392,49 @@ volatility in that range reproduces it. And one below what the lattice can
 produce at the lowest volatility it can carry at the layer count asked for,
 which with a steep carry is not small.
 
+### Greeks from a simulation
+
+`european_greeks` and `asian_greeks` return the simulated price with delta,
+gamma and vega beside it, each an `Estimate` with its own standard error, all
+from the one set of paths.
+
+```python
+from moneyness import Inputs, OptionType, Settings, asian_greeks
+
+inputs = Inputs(100.0, 100.0, 1.0, 0.05, 0.25)
+asian_greeks(inputs, OptionType.CALL, steps=12, settings=Settings(paths=100_000))
+```
+
+```bash
+moneyness simulated-greeks --spot 100 --strike 95 --time 0.5 --rate 0.04 --vol 0.22
+moneyness simulated-greeks --spot 100 --strike 100 --time 1 --rate 0.05 \
+                           --vol 0.25 --fixings 12
+```
+
+With one fixing the option is a European, and the command prints each estimate
+beside its closed form with the gap in standard errors. That is the check to
+read before believing the same estimators on an Asian, where there is nothing
+to compare with.
+
+Delta and vega are differentiated along each path, which is exact because a
+path of geometric Brownian motion is a smooth function of the spot and the
+volatility. Gamma cannot be done the same way: the derivative of delta's
+payoff is a point mass at the strike that no path lands on. So the pathwise
+delta is differentiated again through the density of the first step, which
+makes its weight `1 / (v sqrt(dt))` and its noise grow as the fixings get
+denser. Over 4 fixings and 252, on 20,000 paths of the Asian above, gamma's
+standard error grows 8.6 times and delta's barely moves (0.97 times).
+
+The alternative is to bump the spot and price twice. On the European call in
+the command above, at 100,000 paths, a delta from prices bumped 1% either way
+on independent random numbers, with the control variate on, carries 4.4 times
+the pathwise standard error, which is 19 times the paths for the same
+precision. A bumped gamma carries 96 times the standard error. Common random
+numbers narrow that gap for delta, and the suite uses them as the reference
+for the arithmetic Asian: on one set of draws a small bump of the simulated
+price lands on the pathwise delta and vega to 1e-9, because the pathwise
+estimate is the derivative of that price.
+
 ## A second decision: what the tolerances mean
 
 Several tests assert against a *conditioning bound* rather than a fixed

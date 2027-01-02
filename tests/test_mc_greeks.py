@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -252,3 +253,54 @@ def test_a_market_a_simulation_cannot_run_is_refused(
 def test_fewer_than_one_fixing_is_refused() -> None:
     with pytest.raises(ValueError, match="steps must be at least 1, got 0"):
         asian_greeks(CASES[0], OptionType.CALL, 0, SETTINGS)
+
+
+README = Path(__file__).resolve().parent.parent / "README.md"
+
+
+def readme_section() -> str:
+    """The README's simulated-Greeks section, joined onto single lines.
+
+    The section is cut at the next heading so a figure elsewhere on the page
+    cannot satisfy a check meant for this one, and its line breaks are folded
+    so a phrase pinned here does not depend on where the paragraph wraps.
+    """
+    text = README.read_text(encoding="utf-8")
+    start = text.index("\n### Greeks from a simulation\n")
+    end = text.index("\n## ", start + 1)
+    return " ".join(text[start:end].split())
+
+
+def test_the_readme_quotes_the_noise_gamma_gains_with_the_fixings() -> None:
+    inputs = Inputs(100.0, 100.0, 1.0, 0.05, 0.25)
+    settings = Settings(paths=20_000)
+    coarse = asian_greeks(inputs, OptionType.CALL, 4, settings)
+    dense = asian_greeks(inputs, OptionType.CALL, 252, settings)
+    gamma = dense.gamma.standard_error / coarse.gamma.standard_error
+    delta = dense.delta.standard_error / coarse.delta.standard_error
+    phrase = (
+        f"gamma's standard error grows {gamma:.1f} times and delta's barely moves "
+        f"({delta:.2f} times)"
+    )
+    assert phrase in readme_section()
+
+
+def test_the_readme_quotes_what_bumping_costs() -> None:
+    """The bumped figures use the controlled price, as a caller bumping would."""
+    inputs = Inputs(100.0, 95.0, 0.5, 0.04, 0.22)
+    pathwise = european_greeks(inputs, OptionType.CALL, Settings(paths=100_000))
+    up = european(replace(inputs, spot=101.0), OptionType.CALL, Settings(paths=100_000, seed=1))
+    middle = european(inputs, OptionType.CALL, Settings(paths=100_000, seed=3))
+    down = european(replace(inputs, spot=99.0), OptionType.CALL, Settings(paths=100_000, seed=2))
+    delta_error = math.hypot(up.standard_error, down.standard_error) / 2.0
+    gamma_error = math.sqrt(
+        up.standard_error**2 + 4.0 * middle.standard_error**2 + down.standard_error**2
+    )
+    delta_ratio = delta_error / pathwise.delta.standard_error
+    gamma_ratio = gamma_error / pathwise.gamma.standard_error
+    section = readme_section()
+    assert (
+        f"carries {delta_ratio:.1f} times the pathwise standard error, which is "
+        f"{round(delta_ratio**2)} times the paths for the same precision"
+    ) in section
+    assert f"A bumped gamma carries {round(gamma_ratio)} times the standard error" in section
